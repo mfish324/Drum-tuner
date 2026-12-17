@@ -1,0 +1,330 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Drum lug tuner</title>
+<style>
+:root{color-scheme:dark;--bg:#0e1116;--panel:#171b22;--ink:#e8eaed;--dim:#8a919c;--acc:#ffb400;--ok:#2ecc71;--bad:#ff5a4f;--line:#2a303a}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;padding:calc(env(safe-area-inset-top) + 10px) 14px calc(env(safe-area-inset-bottom) + 24px);max-width:640px;margin-inline:auto}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+button,select,input{font:inherit;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:10px;min-height:44px;padding:0 12px}
+button{cursor:pointer}button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.dim{color:var(--dim);font-size:14px}
+header{display:flex;align-items:center;justify-content:space-between;gap:10px}
+h1{font-size:22px;margin:0}
+#go{background:var(--acc);color:#111;border:0;font-weight:700;padding:0 18px}
+#go.on{background:var(--panel);color:var(--ink);border:1px solid var(--line)}
+.meter{position:relative;height:8px;background:var(--panel);border-radius:4px;overflow:hidden;margin:8px 0 4px}
+.meter i{position:absolute;inset:0 auto 0 0;width:0;background:var(--ok)}
+.meter b{position:absolute;top:0;bottom:0;width:2px;background:var(--acc);left:0}
+.read{text-align:center;padding:10px 0 4px}
+#hz{font-size:64px;font-weight:800;line-height:1;font-variant-numeric:tabular-nums;letter-spacing:-1px}
+#note{font-size:18px;color:var(--dim);min-height:26px}
+#conf{font-size:13px;min-height:18px}
+canvas{width:100%;height:130px;display:block;background:var(--panel);border-radius:10px}
+nav{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin:12px 0}
+nav button.on{border-color:var(--acc);color:var(--acc)}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0;align-items:end}
+.row label{display:flex;flex-direction:column;font-size:13px;color:var(--dim);gap:3px;flex:1 1 90px}
+.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;text-align:center}
+.stats div{background:var(--panel);border-radius:10px;padding:8px 4px}
+.stats b{display:block;font-size:20px;font-variant-numeric:tabular-nums}
+.stats span{font-size:12px;color:var(--dim)}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}
+.chips span{background:var(--panel);border-radius:8px;padding:3px 8px;font-size:14px;font-variant-numeric:tabular-nums}
+svg{width:100%;max-width:360px;display:block;margin:6px auto}
+#lugmsg{text-align:center;font-weight:600;min-height:24px}
+ol{padding-left:0;list-style:none;margin:8px 0}
+ol li{display:flex;justify-content:space-between;gap:8px;padding:6px 10px;border-bottom:1px solid var(--line);font-variant-numeric:tabular-nums}
+ol li.sel{background:var(--panel);border-radius:8px}
+input[type=range]{padding:0;min-height:32px;accent-color:var(--acc)}
+</style>
+</head>
+<body>
+<header><h1>Drum lug tuner</h1><button id="go">Start mic</button></header>
+<p id="status" class="dim">Tap Start and allow the microphone, then tap the drum lightly about an inch in from a lug.</p>
+<div class="meter" aria-hidden="true"><i id="lvl"></i><b id="thr"></b></div>
+
+<section class="read">
+  <div id="hz">— Hz</div>
+  <div id="note">&nbsp;</div>
+  <div id="conf"></div>
+</section>
+<canvas id="spec" aria-label="Spectrum of the last hit"></canvas>
+
+<nav>
+  <button data-t="pitch" class="on">Pitch</button>
+  <button data-t="lugs">Lugs</button>
+  <button data-t="set">Settings</button>
+</nav>
+
+<section id="pitch" class="tab">
+  <div class="stats" id="stats"></div>
+  <div class="chips" id="hist"></div>
+  <div class="row"><button id="clr">Clear readings</button></div>
+  <p class="dim">Repeatability test: tap the same spot 10 times, once with the phone handheld and once in the mount. A standard deviation (SD) under about 0.5 Hz is good.</p>
+</section>
+
+<section id="lugs" class="tab" hidden>
+  <div class="row">
+    <label>Lugs<select id="nlugs"><option>4</option><option>5</option><option>6</option><option>8</option><option>10</option></select></label>
+    <label>Order<select id="order"><option value="cw">Clockwise</option><option value="star">Star</option></select></label>
+    <label>Hits per lug<select id="hits"><option>1</option><option>2</option><option>3</option></select></label>
+  </div>
+  <div class="row">
+    <label>Target<select id="tmode"><option value="mean">Average of lugs</option><option value="manual">Fixed Hz</option></select></label>
+    <label>Target Hz<input id="manual" type="number" inputmode="decimal" step="0.1"></label>
+    <label>Tolerance ±Hz<input id="tol" type="number" inputmode="decimal" step="0.1" min="0.1"></label>
+  </div>
+  <svg id="ring" viewBox="0 0 300 300" role="img" aria-label="Lug map"></svg>
+  <div id="lugmsg"></div>
+  <div class="row"><button id="useSel">Use selected lug as target</button><button id="lclr">Reset lugs</button></div>
+  <ol id="luglist"></ol>
+  <p class="dim">Lug 1 is at 12 o'clock and numbering runs clockwise. Tap a lug to re-measure it after turning its rod; the first new hit replaces its old readings. Mute the other head before you start.</p>
+</section>
+
+<section id="set" class="tab" hidden>
+  <div class="row">
+    <label>Drum<select id="preset"><option value="kick">Kick (35–120 Hz)</option><option value="floor">Floor tom (50–200)</option><option value="tom">Rack tom (70–320)</option><option value="snare">Snare (150–500)</option><option value="custom">Custom</option></select></label>
+  </div>
+  <div class="row">
+    <label>Min Hz<input id="fmin" type="number" inputmode="decimal"></label>
+    <label>Max Hz<input id="fmax" type="number" inputmode="decimal"></label>
+    <label>Peak pick<select id="mode"><option value="strong">Strongest</option><option value="low">Lowest strong</option></select></label>
+  </div>
+  <label class="dim">Trigger sensitivity: <span id="sensv"></span>× noise (lower is more sensitive)<input id="sens" type="range" min="3" max="25" step="1" style="width:100%"></label>
+  <label class="dim">Skip attack: <span id="skipv"></span> ms<input id="skip" type="range" min="5" max="100" step="5" style="width:100%"></label>
+  <label class="dim">Analysis window: <span id="winv"></span> ms<input id="win" type="range" min="100" max="600" step="25" style="width:100%"></label>
+  <p class="dim">"Lowest strong" picks the lowest peak within 6 dB of the strongest. Use it for center hits to find the fundamental. A longer window gives finer resolution but needs a drum that rings longer. Keep the snare wires off.</p>
+</section>
+
+<script>
+{
+const $=id=>document.getElementById(id);
+const PRESETS={kick:[35,120],floor:[50,200],tom:[70,320],snare:[150,500]};
+const STAR={4:[0,2,1,3],5:[0,2,4,1,3],6:[0,3,1,4,2,5],8:[0,4,2,6,1,5,3,7],10:[0,5,2,7,4,9,1,6,3,8]};
+const NAMES=['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
+let saved={};try{saved=JSON.parse(localStorage.getItem('drumtuner')||'{}')}catch(e){}
+const S=Object.assign({preset:'tom',fmin:70,fmax:320,mode:'strong',sens:8,skip:30,win:300,nlugs:8,order:'cw',hits:2,tmode:'mean',manual:'',tol:1},saved);
+const save=()=>{try{localStorage.setItem('drumtuner',JSON.stringify(S))}catch(e){}};
+
+let tab='pitch',ctx=null,stream=null,proc=null,running=false,fs=48000;
+let ring=null,rlen=0,wpos=0,total=0,floorR=1e-4,armed=true,onset=-1,lastHit=0,level=0,wake=null;
+let last=null,hist=[],lugs=[],sel=0,fresh=true;
+
+// FFT
+const N=65536;
+const re=new Float64Array(N),im=new Float64Array(N),cs=new Float64Array(N/2),sn=new Float64Array(N/2),rev=new Uint32Array(N);
+for(let i=0;i<N/2;i++){cs[i]=Math.cos(2*Math.PI*i/N);sn[i]=-Math.sin(2*Math.PI*i/N)}
+{const bits=Math.log2(N);for(let i=0;i<N;i++){let r=0,x=i;for(let b=0;b<bits;b++){r=(r<<1)|(x&1);x>>=1}rev[i]=r}}
+function fft(){
+  for(let i=0;i<N;i++){const j=rev[i];if(j>i){let t=re[i];re[i]=re[j];re[j]=t;t=im[i];im[i]=im[j];im[j]=t}}
+  for(let size=2;size<=N;size<<=1){
+    const half=size>>1,step=N/size;
+    for(let i=0;i<N;i+=size){
+      for(let k=0;k<half;k++){
+        const c=cs[k*step],s=sn[k*step],a=i+k,b=a+half;
+        const tr=re[b]*c-im[b]*s,ti=re[b]*s+im[b]*c;
+        re[b]=re[a]-tr;im[b]=im[a]-ti;re[a]+=tr;im[a]+=ti;
+      }
+    }
+  }
+}
+
+function status(t){$('status').textContent=t}
+
+async function start(){
+  if(!window.isSecureContext||!navigator.mediaDevices){status('Microphone needs a secure page: open this file from an https:// address (or localhost).');return}
+  ctx=new (window.AudioContext||window.webkitAudioContext)();
+  try{
+    stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
+  }catch(e){status('Microphone blocked ('+e.name+'). Allow mic access for this site and try again.');ctx.close();ctx=null;return}
+  await ctx.resume();
+  fs=ctx.sampleRate;rlen=Math.round(fs*2);ring=new Float32Array(rlen);wpos=0;total=0;onset=-1;armed=true;floorR=1e-4;
+  const src=ctx.createMediaStreamSource(stream);
+  proc=ctx.createScriptProcessor(1024,1,1);
+  const mute=ctx.createGain();mute.gain.value=0;
+  src.connect(proc);proc.connect(mute);mute.connect(ctx.destination);
+  proc.onaudioprocess=e=>feed(e.inputBuffer.getChannelData(0));
+  running=true;$('go').textContent='Stop';$('go').classList.add('on');
+  status('Listening at '+fs+' Hz. Wait a second for the noise floor to settle, then tap.');
+  getWake();
+}
+function stop(){
+  running=false;
+  if(proc)proc.disconnect();
+  if(stream)stream.getTracks().forEach(t=>t.stop());
+  if(ctx)ctx.close();
+  ctx=null;proc=null;stream=null;
+  $('go').textContent='Start mic';$('go').classList.remove('on');status('Stopped.');
+  if(wake){wake.release().catch(()=>{});wake=null}
+}
+async function getWake(){try{if(navigator.wakeLock)wake=await navigator.wakeLock.request('screen')}catch(e){}}
+document.addEventListener('visibilitychange',()=>{if(running&&document.visibilityState==='visible')getWake()});
+
+function feed(x){
+  let ss=0;const t0=total;
+  for(let i=0;i<x.length;i++){ring[wpos]=x[i];wpos=(wpos+1)%rlen;ss+=x[i]*x[i]}
+  total+=x.length;
+  const rms=Math.sqrt(ss/x.length);level=rms;
+  const th=Math.max(floorR*S.sens,0.003);
+  if(onset<0){
+    if(armed&&rms>th){
+      let k=0;const pk=th*1.4;
+      while(k<x.length&&Math.abs(x[k])<pk)k++;
+      onset=t0+(k<x.length?k:0);armed=false;
+    }else{
+      if(armed&&rms<floorR*3)floorR=Math.max(1e-5,floorR*0.96+rms*0.04);
+      if(!armed&&((rms<floorR*2.5&&total-lastHit>fs*0.25)||total-lastHit>fs*1.5))armed=true;
+    }
+  }else{
+    const skip=Math.round(S.skip/1000*fs),win=Math.min(N,Math.round(S.win/1000*fs));
+    if(total>=onset+skip+win){
+      const seg=new Float32Array(win),s0=onset+skip;
+      for(let i=0;i<win;i++)seg[i]=ring[(s0+i)%rlen];
+      onset=-1;lastHit=total;
+      setTimeout(()=>analyze(seg),0);
+    }
+  }
+}
+
+function analyze(seg){
+  const L=seg.length;re.fill(0);im.fill(0);
+  let m=0;for(let i=0;i<L;i++)m+=seg[i];m/=L;
+  for(let i=0;i<L;i++)re[i]=(seg[i]-m)*(0.5-0.5*Math.cos(2*Math.PI*i/(L-1)));
+  fft();
+  const df=fs/N,fmin=+S.fmin,fmax=+S.fmax;
+  const d0=Math.max(1,Math.floor(fmin*0.6/df)),d1=Math.min(N/2-2,Math.ceil(fmax*1.4/df));
+  const p=new Float64Array(d1-d0+1);
+  for(let k=d0;k<=d1;k++)p[k-d0]=re[k]*re[k]+im[k]*im[k];
+  const k0=Math.max(d0+1,Math.floor(fmin/df)),k1=Math.min(d1-1,Math.ceil(fmax/df));
+  let best=k0,bv=0;
+  for(let k=k0;k<=k1;k++){const v=p[k-d0];if(v>bv){bv=v;best=k}}
+  if(S.mode==='low'){
+    for(let k=k0+1;k<k1;k++){const v=p[k-d0];if(v>=bv*0.25&&v>=p[k-d0-1]&&v>=p[k-d0+1]){best=k;break}}
+  }
+  const a=Math.log(p[best-d0-1]+1e-30),b=Math.log(p[best-d0]+1e-30),c=Math.log(p[best-d0+1]+1e-30);
+  const den=a-2*b+c,off=den<0?Math.max(-1,Math.min(1,0.5*(a-c)/den)):0;
+  const f=(best+off)*df;
+  const band=Array.from(p.subarray(k0-d0,k1-d0+1)).sort((u,v)=>u-v);
+  const med=band[band.length>>1]||1e-30;
+  const prom=10*Math.log10(p[best-d0]/med);
+  last={p,d0,df,f};
+  reading(f,prom);
+}
+
+function noteOf(f){const n=12*Math.log2(f/440)+69,r=Math.round(n);return NAMES[(r%12+12)%12]+(Math.floor(r/12)-1)+' '+((n-r)*100>=0?'+':'')+((n-r)*100).toFixed(0)+'¢'}
+
+function reading(f,prom){
+  const weak=prom<8;
+  $('hz').textContent=f.toFixed(1)+' Hz';
+  $('note').textContent=noteOf(f);
+  $('conf').textContent=weak?'Weak peak ('+prom.toFixed(0)+' dB). Not recorded, tap again':'Peak clarity '+prom.toFixed(0)+' dB';
+  $('conf').style.color=weak?'var(--bad)':prom<15?'var(--acc)':'var(--ok)';
+  draw();
+  if(weak)return;
+  if(tab==='lugs'){
+    if(fresh){lugs[sel]=[];fresh=false}
+    lugs[sel].push(f);
+    if(lugs[sel].length>=+S.hits){const o=order(),i=o.indexOf(sel);sel=o[(i+1)%o.length];fresh=true}
+    renderLugs();
+  }else{
+    hist.push(f);if(hist.length>30)hist.shift();renderPitch();
+  }
+}
+
+function median(a){const s=[...a].sort((x,y)=>x-y),h=s.length>>1;return s.length%2?s[h]:(s[h-1]+s[h])/2}
+function order(){const n=+S.nlugs;return S.order==='star'?STAR[n]:[...Array(n).keys()]}
+
+function renderPitch(){
+  const n=hist.length,mean=n?hist.reduce((a,b)=>a+b,0)/n:0;
+  const sd=n>1?Math.sqrt(hist.reduce((a,b)=>a+(b-mean)**2,0)/(n-1)):0;
+  const rng=n?Math.max(...hist)-Math.min(...hist):0;
+  $('stats').innerHTML=[['Hits',n],['Mean',n?mean.toFixed(1):'—'],['SD',n>1?sd.toFixed(2):'—'],['Range',n?rng.toFixed(1):'—']].map(([l,v])=>'<div><b>'+v+'</b><span>'+l+'</span></div>').join('');
+  $('hist').innerHTML=hist.slice().reverse().map(v=>'<span>'+v.toFixed(1)+'</span>').join('');
+}
+
+function target(vals){
+  if(S.tmode==='manual'&&+S.manual>0)return +S.manual;
+  const v=vals.filter(x=>x!=null);return v.length?v.reduce((a,b)=>a+b,0)/v.length:null;
+}
+function renderLugs(){
+  const n=+S.nlugs,tol=Math.max(0.1,+S.tol||1);
+  const vals=[...Array(n).keys()].map(i=>lugs[i]&&lugs[i].length?median(lugs[i]):null);
+  const t=target(vals);
+  const col=d=>Math.abs(d)<=tol?'var(--ok)':Math.abs(d)<=3*tol?'var(--acc)':'var(--bad)';
+  let s='<circle cx="150" cy="150" r="112" fill="none" stroke="var(--line)" stroke-width="6"/>';
+  if(t!=null)s+='<text x="150" y="146" text-anchor="middle" fill="var(--dim)" font-size="13">target</text><text x="150" y="168" text-anchor="middle" fill="var(--ink)" font-size="22" font-weight="700">'+t.toFixed(1)+'</text>';
+  for(let i=0;i<n;i++){
+    const ang=(-90+360*i/n)*Math.PI/180,x=150+112*Math.cos(ang),y=150+112*Math.sin(ang);
+    const v=vals[i],d=v!=null&&t!=null?v-t:null;
+    const stroke=i===sel?'var(--acc)':'var(--line)';
+    s+='<g data-i="'+i+'" style="cursor:pointer"><circle cx="'+x.toFixed(1)+'" cy="'+y.toFixed(1)+'" r="27" fill="var(--panel)" stroke="'+stroke+'" stroke-width="'+(i===sel?4:2)+'"/>'
+      +'<text x="'+x.toFixed(1)+'" y="'+(y-4).toFixed(1)+'" text-anchor="middle" font-size="13" font-weight="700" fill="'+(d!=null?col(d):'var(--dim)')+'">'+(v!=null?v.toFixed(1):(i+1))+'</text>'
+      +'<text x="'+x.toFixed(1)+'" y="'+(y+12).toFixed(1)+'" text-anchor="middle" font-size="11" fill="var(--dim)">'+(d!=null?(d>=0?'+':'')+d.toFixed(1):'lug '+(i+1))+'</text></g>';
+  }
+  $('ring').innerHTML=s;
+  const m=vals.filter(v=>v!=null);
+  const spread=m.length>1?Math.max(...m)-Math.min(...m):null;
+  const sv=vals[sel],sd=sv!=null&&t!=null?sv-t:null;
+  $('lugmsg').textContent='Lug '+(sel+1)+': '+(fresh?'tap ':'')+(sv==null?'no reading':sd==null?sv.toFixed(1)+' Hz':Math.abs(sd)<=tol?'in tolerance':(sd>0?'loosen':'tighten')+' ('+(sd>0?'+':'')+sd.toFixed(1)+' Hz)')+(spread!=null?' · spread '+spread.toFixed(1)+' Hz':'');
+  $('luglist').innerHTML=vals.map((v,i)=>{const d=v!=null&&t!=null?v-t:null;return '<li class="'+(i===sel?'sel':'')+'"><span>Lug '+(i+1)+'</span><span>'+(v!=null?v.toFixed(1)+' Hz':'—')+'</span><span style="color:'+(d!=null?col(d):'var(--dim)')+'">'+(d==null?'':Math.abs(d)<=tol?'ok':(d>0?'loosen ':'tighten ')+(d>0?'+':'')+d.toFixed(1))+'</span></li>'}).join('');
+}
+
+function nice(x){for(const s of [5,10,20,25,50,100,200])if(x<=s)return s;return 500}
+function draw(){
+  const c=$('spec'),dpr=window.devicePixelRatio||1,w=c.clientWidth,h=c.clientHeight;
+  c.width=w*dpr;c.height=h*dpr;const g=c.getContext('2d');g.scale(dpr,dpr);
+  const lo=S.fmin*0.6,hi=S.fmax*1.4,X=f=>(f-lo)/(hi-lo)*w,H=h-16;
+  g.fillStyle='rgba(255,180,0,.09)';g.fillRect(X(S.fmin),0,X(S.fmax)-X(S.fmin),H);
+  g.strokeStyle='#2a303a';g.fillStyle='#8a919c';g.font='11px system-ui';g.lineWidth=1;
+  const st=nice((hi-lo)/5);
+  for(let f=Math.ceil(lo/st)*st;f<hi;f+=st){const x=X(f);g.beginPath();g.moveTo(x,0);g.lineTo(x,H);g.stroke();g.fillText(String(f),x+2,h-3)}
+  if(!last){g.fillText('Spectrum of each hit appears here',8,16);return}
+  const {p,d0,df,f}=last;let mx=1e-30;for(const v of p)if(v>mx)mx=v;
+  g.strokeStyle='#e8eaed';g.lineWidth=1.5;g.beginPath();let st2=false;
+  for(let i=0;i<p.length;i++){const fr=(d0+i)*df;if(fr<lo||fr>hi)continue;const db=10*Math.log10(p[i]/mx+1e-12),y=H*Math.min(1,-db/60);if(st2)g.lineTo(X(fr),y);else{g.moveTo(X(fr),y);st2=true}}
+  g.stroke();
+  g.strokeStyle='#ffb400';g.lineWidth=2;g.beginPath();g.moveTo(X(f),0);g.lineTo(X(f),H);g.stroke();
+}
+
+function meter(){
+  const db=v=>Math.max(0,Math.min(1,(20*Math.log10(v+1e-9)+80)/80));
+  $('lvl').style.width=(running?db(level)*100:0)+'%';
+  $('thr').style.left=(db(Math.max(floorR*S.sens,0.003))*100)+'%';
+  requestAnimationFrame(meter);
+}
+
+function syncInputs(){
+  for(const k of ['preset','fmin','fmax','mode','sens','skip','win','nlugs','order','hits','tmode','manual','tol'])$(k).value=S[k];
+  $('sensv').textContent=S.sens;$('skipv').textContent=S.skip;$('winv').textContent=S.win;
+}
+
+$('go').addEventListener('click',()=>running?stop():start());
+document.querySelectorAll('nav button').forEach(b=>b.addEventListener('click',()=>{
+  tab=b.dataset.t;document.querySelectorAll('nav button').forEach(x=>x.classList.toggle('on',x===b));
+  document.querySelectorAll('.tab').forEach(s=>s.hidden=s.id!==tab);
+  if(tab==='lugs')renderLugs();
+}));
+for(const k of ['fmin','fmax','mode','sens','skip','win','nlugs','order','hits','tmode','manual','tol']){
+  $(k).addEventListener('input',()=>{
+    S[k]=$(k).type==='number'||$(k).type==='range'?($(k).value===''?'':+$(k).value):$(k).value;
+    if(k==='fmin'||k==='fmax'){S.preset='custom';$('preset').value='custom'}
+    if(k==='nlugs'){lugs=[];sel=0;fresh=true}
+    syncInputs();save();draw();renderLugs();
+  });
+}
+$('preset').addEventListener('input',()=>{S.preset=$('preset').value;if(PRESETS[S.preset])[S.fmin,S.fmax]=PRESETS[S.preset];syncInputs();save();draw()});
+$('clr').addEventListener('click',()=>{hist=[];renderPitch()});
+$('lclr').addEventListener('click',()=>{lugs=[];sel=0;fresh=true;renderLugs()});
+$('useSel').addEventListener('click',()=>{const v=lugs[sel]&&lugs[sel].length?median(lugs[sel]):null;if(v!=null){S.manual=+v.toFixed(1);S.tmode='manual';syncInputs();save();renderLugs()}});
+$('ring').addEventListener('click',e=>{const g=e.target.closest('g[data-i]');if(g){sel=+g.dataset.i;fresh=true;renderLugs()}});
+window.addEventListener('resize',draw);
+
+syncInputs();renderPitch();renderLugs();draw();meter();
+}
+</script>
+</body>
+</html>
